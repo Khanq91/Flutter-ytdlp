@@ -238,6 +238,112 @@ void main() {
       expect(gateway.startedTaskIds, [task.id]);
     });
 
+    test(
+      'skips only matching files in the chosen playlist destination',
+      () async {
+        final gateway = _RecordingDownloadGateway();
+        final index = _FakePlaylistIndex({
+          '/downloads': {'old'},
+        });
+        final container = await _readyContainer(
+          gateway,
+          playlistIndex: index,
+          permissions: _FakePermissions(granted: true),
+        );
+        addTearDown(gateway.dispose);
+        final notifier = container.read(downloadProvider.notifier);
+        final entries = [_entry('old'), _entry('new'), _entry('new')];
+        (int, int)? counts;
+
+        await notifier.startFromFormat(
+          info: _playlist,
+          format: _format,
+          selectedEntries: entries,
+          skipExistingPlaylistFiles: true,
+          onPlaylistFiltered: (skipped, queued) => counts = (skipped, queued),
+        );
+        expect(counts, (2, 1));
+        expect(
+          container.read(downloadProvider).tasks.single.playlistVideoId,
+          'new',
+        );
+
+        await notifier.startFromFormat(
+          info: _playlist,
+          format: _format,
+          selectedEntries: entries,
+          outputPath: '/another',
+          skipExistingPlaylistFiles: true,
+        );
+        expect(index.checkedDirectories, ['/downloads', '/another']);
+        final tasks = container.read(downloadProvider).tasks;
+        expect(tasks.map((task) => task.playlistVideoId), [
+          'new',
+          'old',
+          'new',
+        ]);
+        expect(tasks.map((task) => task.outputDirectory), [
+          '/downloads',
+          '/another',
+          '/another',
+        ]);
+        await gateway.complete(tasks.first.id);
+        expect(gateway.outputDirs, ['/downloads', '/another']);
+      },
+    );
+
+    test(
+      'all existing files stop the playlist, and a missing file can be queued',
+      () async {
+        final gateway = _RecordingDownloadGateway();
+        final index = _FakePlaylistIndex({
+          '/downloads': {'old'},
+        });
+        final permissions = _FakePermissions(granted: true);
+        final container = await _readyContainer(
+          gateway,
+          playlistIndex: index,
+          permissions: permissions,
+        );
+        addTearDown(gateway.dispose);
+        final notifier = container.read(downloadProvider.notifier);
+
+        Future<DownloadStartOutcome> start({bool skip = true}) =>
+            notifier.startFromFormat(
+              info: _playlist,
+              format: _format,
+              selectedEntries: [_entry('old')],
+              skipExistingPlaylistFiles: skip,
+            );
+
+        expect(
+          await notifier.startFromFormat(
+            info: _playlist,
+            format: _format,
+            selectedEntries: [
+              const PlaylistEntry(
+                id: 'private',
+                title: 'Track',
+                url: 'https://example.com/private',
+                availability: 'private',
+              ),
+            ],
+          ),
+          DownloadStartOutcome.noPlayablePlaylistVideos,
+        );
+        expect(await start(), DownloadStartOutcome.noNewPlaylistVideos);
+        expect(permissions.requests, 0);
+        expect(gateway.startedTaskIds, isEmpty);
+        index.files['/downloads']!.clear();
+        expect(await start(), DownloadStartOutcome.started);
+        expect(await start(), DownloadStartOutcome.noNewPlaylistVideos);
+        index.files['/downloads']!.add('old');
+        expect(await start(skip: false), DownloadStartOutcome.started);
+        expect(index.checkedDirectories, hasLength(3));
+        expect(container.read(downloadProvider).tasks, hasLength(2));
+      },
+    );
+
     test('refused notification permission still enqueues', () async {
       final gateway = _RecordingDownloadGateway();
       final container = await _readyContainer(
@@ -404,6 +510,7 @@ void main() {
 Future<ProviderContainer> _readyContainer(
   DownloadGateway gateway, {
   DownloadPermissionGateway? permissions,
+  PlaylistDownloadIndex? playlistIndex,
   int dispatchLimit = 1,
 }) async {
   final container = ProviderContainer(
@@ -413,6 +520,8 @@ Future<ProviderContainer> _readyContainer(
       downloadDispatchLimitProvider.overrideWithValue(dispatchLimit),
       if (permissions != null)
         downloadPermissionGatewayProvider.overrideWithValue(permissions),
+      if (playlistIndex != null)
+        playlistDownloadIndexProvider.overrideWithValue(playlistIndex),
     ],
   );
   addTearDown(container.dispose);
@@ -433,6 +542,24 @@ final _playlist = VideoInfo(
 
 PlaylistEntry _entry(String id) =>
     PlaylistEntry(id: id, title: 'Entry $id', url: 'https://example.com/$id');
+
+class _FakePlaylistIndex implements PlaylistDownloadIndex {
+  _FakePlaylistIndex(this.files);
+
+  final Map<String, Set<String>> files;
+  final checkedDirectories = <String>[];
+
+  @override
+  Future<Set<String>> existingPlaylistDownloads({
+    required String outputDirectory,
+    required String formatId,
+    required String extension,
+    required List<String> videoIds,
+  }) async {
+    checkedDirectories.add(outputDirectory);
+    return videoIds.toSet().intersection(files[outputDirectory] ?? {});
+  }
+}
 
 class _FakePermissions implements DownloadPermissionGateway {
   _FakePermissions({required this.granted});

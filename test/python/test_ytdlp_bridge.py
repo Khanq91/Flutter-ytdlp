@@ -71,6 +71,37 @@ class MetadataTests(unittest.TestCase):
         self.assertEqual(result["entries"][0]["id"], "abc")
         self.assertFalse(stub.YoutubeDL.call_args.args[0]["lazy_playlist"])
 
+    def test_picker_preserves_reported_unavailable_rows(self):
+        self.ydl.extract_info.return_value = {
+            "entries": [
+                {"id": "private", "title": "Track", "availability": "private"},
+                {"title": "[Deleted video]"},
+                {"id": "blocked", "title": "Track", "is_playable": False},
+            ],
+        }
+        result = json.loads(bridge.get_playlist_entries("playlist"))
+        self.assertEqual(result["total"], 3)
+        self.assertEqual(
+            [entry["availability"] for entry in result["entries"]],
+            ["private", None, "unavailable"],
+        )
+        self.assertEqual(result["entries"][1]["url"], "")
+
+    def test_tracked_playlist_download_returns_processed_filepath(self):
+        with tempfile.TemporaryDirectory() as folder:
+            output = Path(folder) / "track [video-profile].mp4"
+            output.write_bytes(b"complete")
+            self.ydl.extract_info.return_value = {
+                "requested_downloads": [{"filepath": str(output)}],
+            }
+            with patch("builtins.print"):
+                result = json.loads(bridge.download("task", "video", "18", folder, "profile"))
+            self.assertEqual(result, {"success": True, "path": str(output)})
+            options = stub.YoutubeDL.call_args.args[0]
+            self.assertIn("[%(id)s-profile]", options["outtmpl"])
+            self.assertEqual(options["paths"], {"home": folder})
+            self.assertFalse(options["ignoreerrors"])
+
     def test_download_watch_url_does_not_expand_its_list(self):
         with tempfile.TemporaryDirectory() as folder:
             output = Path(folder) / "video.mp4"

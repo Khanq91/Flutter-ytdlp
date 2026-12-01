@@ -21,8 +21,13 @@ import 'package:flutter_ytdlp/core/app_strings.dart';
 
 class PlaylistPickerScreen extends ConsumerStatefulWidget {
   final VideoInfo playlistInfo;
+  final bool skipExistingFiles;
 
-  const PlaylistPickerScreen({super.key, required this.playlistInfo});
+  const PlaylistPickerScreen({
+    super.key,
+    required this.playlistInfo,
+    this.skipExistingFiles = false,
+  });
 
   @override
   ConsumerState<PlaylistPickerScreen> createState() =>
@@ -107,11 +112,8 @@ class _PlaylistPickerScreenState extends ConsumerState<PlaylistPickerScreen> {
 
   // ── Selection helpers ──────────────────────────────────
 
-  int get _selectedCount => _entries.where((e) => e.selected).length;
-  bool get _allSelected =>
-      _entries.isNotEmpty && _entries.every((e) => e.selected);
-
   void _toggleEntry(int index) {
+    if (!_entries[index].isPlayable) return;
     setState(() {
       _entries[index] = _entries[index].copyWith(
         selected: !_entries[index].selected,
@@ -132,7 +134,7 @@ class _PlaylistPickerScreenState extends ConsumerState<PlaylistPickerScreen> {
   }
 
   void _proceed() {
-    final selected = _entries.where((e) => e.selected).toList();
+    final selected = _entries.where((e) => e.isPlayable && e.selected).toList();
     if (selected.isEmpty) return;
 
     // Tạo VideoInfo mới với url là danh sách các url được chọn
@@ -143,6 +145,7 @@ class _PlaylistPickerScreenState extends ConsumerState<PlaylistPickerScreen> {
       arguments: FormatScreenArgs(
         videoInfo: widget.playlistInfo.copyWith(playlistCount: selected.length),
         selectedEntries: selected,
+        skipExistingPlaylistFiles: widget.skipExistingFiles,
       ),
     );
   }
@@ -150,6 +153,12 @@ class _PlaylistPickerScreenState extends ConsumerState<PlaylistPickerScreen> {
   @override
   Widget build(BuildContext context) {
     final c = context.appColors;
+    final playableEntries = _entries
+        .where((entry) => entry.isPlayable)
+        .toList();
+    final selectedCount = playableEntries
+        .where((entry) => entry.selected)
+        .length;
     return GradientBackground(
       child: AppShell(
         appBar: AppBar(
@@ -168,9 +177,8 @@ class _PlaylistPickerScreenState extends ConsumerState<PlaylistPickerScreen> {
             // ── Toolbar: select all / count ──────────────
             if (!_isLoading && _error == null)
               _SelectionToolbar(
-                total: _entries.length,
-                selectedCount: _selectedCount,
-                allSelected: _allSelected,
+                total: playableEntries.length,
+                selectedCount: selectedCount,
                 onSelectAll: _selectAll,
                 onDeselectAll: _deselectAll,
               ),
@@ -208,23 +216,23 @@ class _PlaylistPickerScreenState extends ConsumerState<PlaylistPickerScreen> {
               ),
             // ── Body ─────────────────────────────────────
             Expanded(
-              child:
-                  _isLoading
-                      ? const _LoadingState()
-                      : _error != null
-                      ? _ErrorState(message: _error!, onRetry: _loadEntries)
-                      : _EntryList(
-                        entries: _filteredEntries,
-                        onToggle: (index) => _toggleEntry(_realIndexOf(index)),
-                      ),
+              child: _isLoading
+                  ? const _LoadingState()
+                  : _error != null
+                  ? _ErrorState(message: _error!, onRetry: _loadEntries)
+                  : _EntryList(
+                      entries: _filteredEntries,
+                      originalIndex: _realIndexOf,
+                      onToggle: (index) => _toggleEntry(_realIndexOf(index)),
+                    ),
             ),
 
             // ── Bottom bar ───────────────────────────────
             if (!_isLoading && _error == null)
               _BottomBar(
-                selectedCount: _selectedCount,
+                selectedCount: selectedCount,
                 total: _entries.length,
-                onProceed: _selectedCount > 0 ? _proceed : null,
+                onProceed: selectedCount > 0 ? _proceed : null,
               ),
           ],
         ),
@@ -238,14 +246,12 @@ class _PlaylistPickerScreenState extends ConsumerState<PlaylistPickerScreen> {
 class _SelectionToolbar extends StatelessWidget {
   final int total;
   final int selectedCount;
-  final bool allSelected;
   final VoidCallback onSelectAll;
   final VoidCallback onDeselectAll;
 
   const _SelectionToolbar({
     required this.total,
     required this.selectedCount,
-    required this.allSelected,
     required this.onSelectAll,
     required this.onDeselectAll,
   });
@@ -253,6 +259,7 @@ class _SelectionToolbar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.appColors;
+    final allSelected = total > 0 && selectedCount == total;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 4),
       decoration: BoxDecoration(
@@ -263,15 +270,14 @@ class _SelectionToolbar extends StatelessWidget {
       child: Row(
         children: [
           Text(
-            'Đã chọn $selectedCount / $total Video hợp lệ',
-            style: TextStyle(
-              color: c.textSecondary,
-              fontSize: 13,
-            ),
+            'Đã chọn $selectedCount / $total video khả dụng',
+            style: TextStyle(color: c.textSecondary, fontSize: 13),
           ),
           const Spacer(),
           TextButton(
-            onPressed: allSelected ? onDeselectAll : onSelectAll,
+            onPressed: total == 0
+                ? null
+                : (allSelected ? onDeselectAll : onSelectAll),
             style: TextButton.styleFrom(
               foregroundColor: c.primary,
               backgroundColor: c.primary.withValues(alpha: 0.12),
@@ -298,8 +304,13 @@ class _SelectionToolbar extends StatelessWidget {
 class _EntryList extends StatelessWidget {
   final List<PlaylistEntry> entries;
   final void Function(int index) onToggle;
+  final int Function(int index) originalIndex;
 
-  const _EntryList({required this.entries, required this.onToggle});
+  const _EntryList({
+    required this.entries,
+    required this.onToggle,
+    required this.originalIndex,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -311,12 +322,13 @@ class _EntryList extends StatelessWidget {
       showEdgeFades: false,
       padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
       itemCount: entries.length,
-      itemKeyBuilder: (index) => ValueKey(entries[index].id),
+      itemKeyBuilder: (index) => ValueKey(originalIndex(index)),
       itemBuilder: (context, index, __) {
+        final entry = entries[index];
         return _EntryTile(
-          entry: entries[index],
-          index: index + 1,
-          onTap: () => onToggle(index),
+          entry: entry,
+          index: originalIndex(index) + 1,
+          onTap: entry.isPlayable ? () => onToggle(index) : null,
         );
       },
     );
@@ -352,7 +364,7 @@ class _EmptyState extends StatelessWidget {
 class _EntryTile extends StatelessWidget {
   final PlaylistEntry entry;
   final int index;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   const _EntryTile({
     required this.entry,
@@ -363,6 +375,8 @@ class _EntryTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final c = context.appColors;
+    final unavailableLabel = entry.unavailableLabel;
+    final selected = unavailableLabel == null && entry.selected;
     return GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
@@ -370,17 +384,11 @@ class _EntryTile extends StatelessWidget {
         margin: const EdgeInsets.only(bottom: 8),
         padding: const EdgeInsets.all(10),
         decoration: BoxDecoration(
-          color:
-              entry.selected
-                  ? c.primary.withValues(alpha: 0.08)
-                  : c.surface,
+          color: selected ? c.primary.withValues(alpha: 0.08) : c.surface,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
-            color:
-                entry.selected
-                    ? c.primary.withValues(alpha: 0.4)
-                    : c.border,
-            width: entry.selected ? 1.2 : 0.8,
+            color: selected ? c.primary.withValues(alpha: 0.4) : c.border,
+            width: selected ? 1.2 : 0.8,
           ),
         ),
         child: Row(
@@ -392,20 +400,25 @@ class _EntryTile extends StatelessWidget {
               height: 22,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                gradient: entry.selected ? c.primaryGradient : null,
-                border:
-                    entry.selected
-                        ? null
-                        : Border.all(color: c.textTertiary, width: 1.5),
+                gradient: selected ? c.primaryGradient : null,
+                border: selected
+                    ? null
+                    : Border.all(
+                        color: unavailableLabel == null
+                            ? c.textTertiary
+                            : c.textDisabled,
+                        width: 1.5,
+                      ),
               ),
-              child:
-                  entry.selected
-                      ? const Icon(
-                        Icons.check_rounded,
-                        color: Colors.white,
-                        size: 14,
-                      )
-                      : null,
+              child: selected
+                  ? const Icon(
+                      Icons.check_rounded,
+                      color: Colors.white,
+                      size: 14,
+                    )
+                  : unavailableLabel != null
+                  ? Icon(Icons.block_rounded, size: 12, color: c.textDisabled)
+                  : null,
             ),
             const SizedBox(width: 10),
 
@@ -440,16 +453,23 @@ class _EntryTile extends StatelessWidget {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      color:
-                          entry.selected
-                              ? c.textPrimary
-                              : c.textSecondary,
+                      color: selected
+                          ? c.textPrimary
+                          : unavailableLabel == null
+                          ? c.textSecondary
+                          : c.textDisabled,
                       fontSize: 13,
                       fontWeight: FontWeight.w500,
                       height: 1.3,
                     ),
                   ),
-                  if (entry.formattedDuration.isNotEmpty ||
+                  if (unavailableLabel != null) ...[
+                    const SizedBox(height: 3),
+                    Text(
+                      unavailableLabel,
+                      style: TextStyle(color: c.textTertiary, fontSize: 11),
+                    ),
+                  ] else if (entry.formattedDuration.isNotEmpty ||
                       entry.uploader?.isNotEmpty == true) ...[
                     const SizedBox(height: 3),
                     Row(

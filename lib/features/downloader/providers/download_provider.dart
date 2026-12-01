@@ -11,8 +11,13 @@ import '../models/video_info.dart';
 import '../services/download_permission_service.dart';
 import '../services/downloader_storage_service.dart';
 import '../services/ytdlp_service.dart';
+import 'analyze_provider.dart';
 
 final downloadGatewayProvider = Provider<DownloadGateway>(
+  (ref) => YtdlpService.instance,
+);
+
+final playlistDownloadIndexProvider = Provider<PlaylistDownloadIndex>(
   (ref) => YtdlpService.instance,
 );
 
@@ -86,14 +91,17 @@ class OutputDirectoryNotifier extends AsyncNotifier<String> {
 /// The service owns the actual concurrency limit (currently one task).
 final downloadDispatchLimitProvider = Provider<int>((ref) => 64);
 
-/// What [DownloadNotifier.startFromFormat] did; the download is queued in
-/// both cases, the screen only decides whether to warn about notifications.
+/// Result of [DownloadNotifier.startFromFormat].
 enum DownloadStartOutcome {
   started,
 
   /// Notification permission was refused: progress will not show in the
   /// system notification, the foreground download still runs.
   startedWithoutNotification,
+  noNewPlaylistVideos,
+  noPlayablePlaylistVideos,
+  outputDirectoryUnavailable,
+  playlistCheckFailed,
 }
 
 // ── State ──────────────────────────────────────────────────
@@ -185,23 +193,111 @@ class DownloadNotifier extends Notifier<DownloadState> {
     required FormatOption format,
     List<PlaylistEntry>? selectedEntries,
     String? outputPath,
+    bool skipExistingPlaylistFiles = false,
+    void Function(int skipped, int queued)? onPlaylistFiltered,
   }) async {
     if (outputPath != null) {
-      await ref.read(downloadOutputDirectoryProvider.notifier).setPath(outputPath);
+      await ref
+          .read(downloadOutputDirectoryProvider.notifier)
+          .setPath(outputPath);
+      if (ref.read(downloadOutputDirectoryProvider).value != outputPath) {
+        return DownloadStartOutcome.outputDirectoryUnavailable;
+      }
     }
-    final notificationGranted =
-        await ref
-            .read(downloadPermissionGatewayProvider)
-            .requestNotificationPermission();
 
-    if (selectedEntries != null && selectedEntries.isNotEmpty) {
+    final isYouTubePlaylist =
+        info.type == VideoType.playlist &&
+        info.platform == VideoPlatform.youtube;
+    final skipExisting = isYouTubePlaylist && skipExistingPlaylistFiles;
+    var entries = selectedEntries;
+    if (skipExisting && entries == null) {
+      final result = await ref
+          .read(playlistGatewayProvider)
+          .getPlaylistEntries(info.url);
+      if (result is! PlaylistEntriesSuccess) {
+        return DownloadStartOutcome.playlistCheckFailed;
+      }
+      entries = result.entries;
+    }
+    final playableEntries = entries
+        ?.where((entry) => entry.isPlayable)
+        .toList();
+    if (playableEntries?.isEmpty == true) {
+      return DownloadStartOutcome.noPlayablePlaylistVideos;
+    }
+
+    String? playlistDirectory;
+    if (isYouTubePlaylist && playableEntries != null) {
+      try {
+        playlistDirectory = await ref.read(
+          downloadOutputDirectoryProvider.future,
+        );
+      } catch (_) {
+        return DownloadStartOutcome.outputDirectoryUnavailable;
+      }
+    }
+
+    var entriesToQueue = playableEntries;
+    if (skipExisting && playableEntries != null && playlistDirectory != null) {
+      final videoIds = playableEntries.map((entry) => entry.id).toSet();
+      final Set<String> existing;
+      try {
+        existing = await ref
+            .read(playlistDownloadIndexProvider)
+            .existingPlaylistDownloads(
+              outputDirectory: playlistDirectory,
+              formatId: format.formatId,
+              extension: format.ext,
+              videoIds: videoIds.toList(),
+            );
+      } catch (_) {
+        return DownloadStartOutcome.playlistCheckFailed;
+      }
+      final seenIds = {...existing};
+      entriesToQueue = [
+        for (final entry in playableEntries)
+          if (seenIds.add(entry.id)) entry,
+      ];
+      if (entriesToQueue.isEmpty) {
+        return DownloadStartOutcome.noNewPlaylistVideos;
+      }
+    }
+
+    final notificationGranted = await ref
+        .read(downloadPermissionGatewayProvider)
+        .requestNotificationPermission();
+
+    if (entriesToQueue != null) {
+      if (skipExisting) {
+        final pendingIds = {
+          for (final task in state.tasks)
+            if (!task.status.isFinished &&
+                task.outputDirectory == playlistDirectory &&
+                task.formatId == format.formatId &&
+                task.ext == format.ext)
+              task.playlistVideoId,
+        };
+        entriesToQueue = entriesToQueue
+            .where((entry) => !pendingIds.contains(entry.id))
+            .toList();
+        if (entriesToQueue.isEmpty) {
+          return DownloadStartOutcome.noNewPlaylistVideos;
+        }
+      }
       await enqueueBatch(
         infos: [
-          for (final entry in selectedEntries)
+          for (final entry in entriesToQueue)
             entry.toVideoInfo(platform: info.platform),
         ],
         format: format,
+        playlistDirectory: playlistDirectory,
       );
+      if (skipExisting) {
+        onPlaylistFiltered?.call(
+          playableEntries!.length - entriesToQueue.length,
+          entriesToQueue.length,
+        );
+      }
     } else if (info.type == VideoType.playlist) {
       await enqueuePlaylist(playlistInfo: info, format: format);
     } else {
@@ -226,10 +322,16 @@ class DownloadNotifier extends Notifier<DownloadState> {
   Future<void> enqueueBatch({
     required Iterable<VideoInfo> infos,
     required FormatOption format,
+    String? playlistDirectory,
   }) async {
     final tasks = [
       ...state.tasks,
-      for (final info in infos) _createTask(info: info, format: format),
+      for (final info in infos)
+        _createTask(
+          info: info,
+          format: format,
+          playlistDirectory: playlistDirectory,
+        ),
     ];
     state = state.copyWith(tasks: tasks);
     _processQueue();
@@ -388,7 +490,10 @@ class DownloadNotifier extends Notifier<DownloadState> {
       // task as "Không thể bắt đầu tải" instead of silently using a fallback.
       stream = ref
           .read(downloadGatewayProvider)
-          .download(task, outputDir: outputDir.requireValue);
+          .download(
+            task,
+            outputDir: task.outputDirectory ?? outputDir.requireValue,
+          );
     } catch (error) {
       _updateTask(
         task.id,
@@ -516,6 +621,7 @@ class DownloadNotifier extends Notifier<DownloadState> {
   DownloadTask _createTask({
     required VideoInfo info,
     required FormatOption format,
+    String? playlistDirectory,
   }) {
     return DownloadTask(
       id: _uuid.v4(),
@@ -524,6 +630,8 @@ class DownloadNotifier extends Notifier<DownloadState> {
       formatId: format.formatId,
       ext: format.ext,
       thumbnail: info.thumbnail,
+      outputDirectory: playlistDirectory,
+      playlistVideoId: playlistDirectory == null ? null : info.id,
       status: DownloadStatus.queued,
     );
   }

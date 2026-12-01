@@ -55,6 +55,57 @@ void main() {
     expect(events.last.status, DownloadStatus.cancelled);
   });
 
+  test('playlist preserves unavailable rows with selection disabled', () async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+          channel,
+          (_) async => json.encode({
+            'success': true,
+            'entries': [
+              {'id': 'playable', 'title': 'Private concert', 'url': 'playable'},
+              {
+                'id': 'private',
+                'title': 'Track',
+                'url': 'private',
+                'availability': 'private',
+              },
+              {'id': 'deleted', 'title': '[Deleted video]', 'url': 'deleted'},
+              {'title': 'Missing ID'},
+              {
+                'id': 'unlisted',
+                'title': 'Track',
+                'url': 'unlisted',
+                'availability': 'unlisted',
+              },
+            ],
+          }),
+        );
+
+    final result = await YtdlpService.instance.getPlaylistEntries('playlist');
+    final entries = (result as PlaylistEntriesSuccess).entries;
+    expect(entries.map((entry) => entry.selected), [
+      true,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    expect(entries.map((entry) => entry.copyWith(selected: true).selected), [
+      true,
+      false,
+      false,
+      false,
+      true,
+    ]);
+    expect(entries.map((entry) => entry.unavailableLabel), [
+      null,
+      'Video riêng tư',
+      'Video đã bị xóa',
+      'Video không khả dụng',
+      null,
+    ]);
+  });
+
   test('cancel requires both accepted and stopped acknowledgement', () async {
     var stopped = false;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger

@@ -28,11 +28,13 @@ import 'package:flutter_ytdlp/widgets/reveal_list/reveal_list.dart';
 class FormatScreen extends ConsumerStatefulWidget {
   final VideoInfo videoInfo;
   final List<PlaylistEntry>? selectedEntries;
+  final bool skipExistingPlaylistFiles;
 
   const FormatScreen({
     super.key,
     required this.videoInfo,
     this.selectedEntries,
+    this.skipExistingPlaylistFiles = false,
   });
 
   @override
@@ -173,6 +175,7 @@ class _FormatScreenState extends ConsumerState<FormatScreen>
     if (format == null) return;
 
     // Pending folder is saved here, at confirm time, not when it was picked.
+    String? playlistMessage;
     final outcome = await ref
         .read(downloadProvider.notifier)
         .startFromFormat(
@@ -180,18 +183,38 @@ class _FormatScreenState extends ConsumerState<FormatScreen>
           format: format,
           selectedEntries: widget.selectedEntries,
           outputPath: _pendingOutputPath,
+          skipExistingPlaylistFiles: widget.skipExistingPlaylistFiles,
+          onPlaylistFiltered: (skipped, queued) {
+            if (skipped > 0) {
+              playlistMessage =
+                  'Bỏ qua $skipped video · Đã xếp hàng $queued video';
+            }
+          },
         );
     if (!mounted) return;
 
-    if (outcome == DownloadStartOutcome.startedWithoutNotification) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Tải nền vẫn tiếp tục, nhưng tiến trình có thể không hiện trong thông báo.',
-          ),
-        ),
-      );
+    final stopMessage = switch (outcome) {
+      DownloadStartOutcome.noNewPlaylistVideos => 'Không có video mới để tải',
+      DownloadStartOutcome.noPlayablePlaylistVideos =>
+        'Không có video khả dụng để tải',
+      DownloadStartOutcome.outputDirectoryUnavailable =>
+        'Không thể lưu vào thư mục đã chọn',
+      DownloadStartOutcome.playlistCheckFailed =>
+        'Không thể kiểm tra video đã tải. Vui lòng thử lại.',
+      _ => null,
+    };
+    final messages = [
+      if (stopMessage != null) stopMessage,
+      if (playlistMessage != null) playlistMessage!,
+      if (outcome == DownloadStartOutcome.startedWithoutNotification)
+        'Tải nền vẫn tiếp tục, nhưng tiến trình có thể không hiện trong thông báo.',
+    ];
+    if (messages.isNotEmpty) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(messages.join('\n'))));
     }
+    if (stopMessage != null) return;
     Navigator.pushNamedAndRemoveUntil(
       context,
       AppRoutes.download,

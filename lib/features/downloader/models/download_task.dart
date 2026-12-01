@@ -52,6 +52,8 @@ class DownloadTask {
   final String formatId;
   final String ext;
   final String? thumbnail;
+  final String? outputDirectory;
+  final String? playlistVideoId;
 
   /// Tiến trình 0.0 → 1.0
   final double progress;
@@ -83,6 +85,8 @@ class DownloadTask {
     required this.formatId,
     required this.ext,
     this.thumbnail,
+    this.outputDirectory,
+    this.playlistVideoId,
     this.progress = 0.0,
     this.status = DownloadStatus.queued,
     this.speed = '',
@@ -112,6 +116,8 @@ class DownloadTask {
       formatId: formatId,
       ext: ext,
       thumbnail: thumbnail,
+      outputDirectory: outputDirectory,
+      playlistVideoId: playlistVideoId,
       progress: progress ?? this.progress,
       status: status ?? this.status,
       speed: speed ?? this.speed,

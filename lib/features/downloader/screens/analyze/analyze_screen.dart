@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../../core/app_router.dart';
 import 'package:flutter_ytdlp/theme/app_colors_data.dart';
 import 'package:flutter_ytdlp/widgets/glass_container.dart';
@@ -28,6 +29,42 @@ class AnalyzeScreen extends ConsumerStatefulWidget {
 class _AnalyzeScreenState extends ConsumerState<AnalyzeScreen> {
   final _controller = TextEditingController();
   final _focusNode = FocusNode();
+  static const _skipExistingFilesKey = 'skip_existing_youtube_playlist_files';
+  bool _skipExistingFiles = true;
+  bool _playlistPreferenceChanged = false;
+  late final Future<SharedPreferences> _preferences;
+
+  @override
+  void initState() {
+    super.initState();
+    _preferences = SharedPreferences.getInstance();
+    _loadPlaylistPreference();
+  }
+
+  Future<void> _loadPlaylistPreference() async {
+    try {
+      final preferences = await _preferences;
+      if (!mounted || _playlistPreferenceChanged) return;
+      setState(() {
+        _skipExistingFiles = preferences.getBool(_skipExistingFilesKey) ?? true;
+      });
+    } catch (error) {
+      debugPrint('Không thể đọc tùy chọn bỏ qua video đã tải: $error');
+    }
+  }
+
+  Future<void> _setSkipExistingFiles(bool value) async {
+    setState(() {
+      _playlistPreferenceChanged = true;
+      _skipExistingFiles = value;
+    });
+    try {
+      final preferences = await _preferences;
+      await preferences.setBool(_skipExistingFilesKey, value);
+    } catch (error) {
+      debugPrint('Không thể lưu tùy chọn bỏ qua video đã tải: $error');
+    }
+  }
 
   @override
   void dispose() {
@@ -179,6 +216,18 @@ class _AnalyzeScreenState extends ConsumerState<AnalyzeScreen> {
                   onClear: _clear,
                   onSubmit: canAnalyze ? _analyze : null,
                 ),
+                CheckboxListTile(
+                  contentPadding: EdgeInsets.zero,
+                  controlAffinity: ListTileControlAffinity.leading,
+                  title: const Text(
+                    'Bỏ qua video đã tải trong playlist YouTube',
+                  ),
+                  subtitle: const Text(
+                    'Kiểm tra file trong thư mục lưu đã chọn',
+                  ),
+                  value: _skipExistingFiles,
+                  onChanged: (value) => _setSkipExistingFiles(value ?? false),
+                ),
                 const SizedBox(height: 16),
 
                 // ── Analyze Button ───────────────────────────
@@ -201,7 +250,10 @@ class _AnalyzeScreenState extends ConsumerState<AnalyzeScreen> {
                 // ── Result Area ──────────────────────────────
                 if (analyzeState.hasResult) ...[
                   const SizedBox(height: 24),
-                  _ResultCard(info: analyzeState.videoInfo!),
+                  _ResultCard(
+                    info: analyzeState.videoInfo!,
+                    skipExistingFiles: _skipExistingFiles,
+                  ),
                 ],
 
                 if (analyzeState.hasError) ...[
@@ -716,8 +768,9 @@ class _ActionIconButton extends StatelessWidget {
 
 class _ResultCard extends StatelessWidget {
   final VideoInfo info;
+  final bool skipExistingFiles;
 
-  const _ResultCard({required this.info});
+  const _ResultCard({required this.info, required this.skipExistingFiles});
 
   @override
   Widget build(BuildContext context) {
@@ -801,27 +854,27 @@ class _ResultCard extends StatelessWidget {
           Divider(height: 1, color: c.divider),
           const SizedBox(height: 14),
 
-          Consumer(
-            builder:
-                (context, ref, _) => PrimaryButton(
-                  label: 'Chọn định dạng',
-                  icon: Icons.tune_rounded,
-                  onPressed: () {
-                    if (info.type == VideoType.playlist) {
-                      Navigator.pushNamed(
-                        context,
-                        AppRoutes.playlistPicker,
-                        arguments: info,
-                      );
-                    } else {
-                      Navigator.pushNamed(
-                        context,
-                        AppRoutes.format,
-                        arguments: FormatScreenArgs(videoInfo: info),
-                      );
-                    }
-                  },
-                ),
+          PrimaryButton(
+            label: 'Chọn định dạng',
+            icon: Icons.tune_rounded,
+            onPressed: () {
+              if (info.type == VideoType.playlist) {
+                Navigator.pushNamed(
+                  context,
+                  AppRoutes.playlistPicker,
+                  arguments: PlaylistPickerArgs(
+                    info,
+                    skipExistingFiles: skipExistingFiles,
+                  ),
+                );
+              } else {
+                Navigator.pushNamed(
+                  context,
+                  AppRoutes.format,
+                  arguments: FormatScreenArgs(videoInfo: info),
+                );
+              }
+            },
           ),
         ],
       ),

@@ -11,18 +11,27 @@ import '../screens/summary/summary_screen.dart';
 class AppRoutes {
   static const String analyze        = '/dl/analyze';
   static const String playlistPicker = '/dl/playlist-picker';
-  static const String format         = '/dl/format';
-  static const String download       = '/dl/download';
-  static const String summary        = '/dl/summary';
+  static const String format = '/dl/format';
+  static const String download = '/dl/download';
+  static const String summary = '/dl/summary';
+}
+
+class PlaylistPickerArgs {
+  final VideoInfo info;
+  final bool skipExistingFiles;
+
+  const PlaylistPickerArgs(this.info, {required this.skipExistingFiles});
 }
 
 class FormatScreenArgs {
   final VideoInfo videoInfo;
   final List<PlaylistEntry>? selectedEntries;
+  final bool skipExistingPlaylistFiles;
 
   const FormatScreenArgs({
     required this.videoInfo,
     this.selectedEntries,
+    this.skipExistingPlaylistFiles = false,
   });
 }
 
@@ -33,8 +42,14 @@ class AppRouter {
         return _slide(const AnalyzeScreen(), settings);
 
       case AppRoutes.playlistPicker:
-        final info = settings.arguments as VideoInfo;
-        return _slide(PlaylistPickerScreen(playlistInfo: info), settings);
+        final args = settings.arguments as PlaylistPickerArgs;
+        return _slide(
+          PlaylistPickerScreen(
+            playlistInfo: args.info,
+            skipExistingFiles: args.skipExistingFiles,
+          ),
+          settings,
+        );
 
       case AppRoutes.format:
         final args = settings.arguments as FormatScreenArgs;
@@ -42,6 +57,7 @@ class AppRouter {
           FormatScreen(
             videoInfo: args.videoInfo,
             selectedEntries: args.selectedEntries,
+            skipExistingPlaylistFiles: args.skipExistingPlaylistFiles,
           ),
           settings,
         );

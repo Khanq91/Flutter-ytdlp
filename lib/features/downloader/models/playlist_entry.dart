@@ -11,6 +11,7 @@ class PlaylistEntry {
   final int? duration;
   final String url;
   final String? uploader;
+  final String? availability;
 
   /// true = được chọn để tải
   final bool selected;
@@ -22,42 +23,72 @@ class PlaylistEntry {
     this.duration,
     required this.url,
     this.uploader,
+    this.availability,
     this.selected = true,
   });
 
   factory PlaylistEntry.fromJson(Map<String, dynamic> json) {
-    return PlaylistEntry(
-      id:        json['id'] as String? ?? '',
-      title:     json['title'] as String? ?? 'Không có tiêu đề',
+    final entry = PlaylistEntry(
+      id: json['id'] as String? ?? '',
+      title: json['title'] as String? ?? 'Không có tiêu đề',
       thumbnail: json['thumbnail'] as String?,
-      duration:  (json['duration'] as num?)?.toInt(),
-      url:       json['url'] as String? ?? '',
-      uploader:  json['uploader'] as String?,
-      // selected:  true,
-      selected: (json['url'] as String?)?.isNotEmpty == true,
+      duration: (json['duration'] as num?)?.toInt(),
+      url: json['url'] as String? ?? '',
+      uploader: json['uploader'] as String?,
+      availability: json['availability'] as String?,
     );
+    return entry.copyWith(selected: entry.isPlayable);
   }
 
   PlaylistEntry copyWith({bool? selected}) {
     return PlaylistEntry(
-      id:        id,
-      title:     title,
+      id: id,
+      title: title,
       thumbnail: thumbnail,
-      duration:  duration,
-      url:       url,
-      uploader:  uploader,
-      selected:  selected ?? this.selected,
+      duration: duration,
+      url: url,
+      uploader: uploader,
+      availability: availability,
+      selected: isPlayable && (selected ?? this.selected),
     );
   }
-  bool get isPlayable {
-    if (url.isEmpty) return false;
 
-    final t = title.toLowerCase();
-    if (t.contains('deleted') || t.contains('private')) {
-      return false;
+  bool get isPlayable => unavailableLabel == null;
+
+  String? get unavailableLabel {
+    final name = title.trim().toLowerCase();
+    if (availability == 'deleted' ||
+        const {
+          '[deleted video]',
+          'deleted video',
+          '[video đã xóa]',
+        }.contains(name)) {
+      return 'Video đã bị xóa';
     }
-
-    return true;
+    if (availability == 'private' ||
+        const {
+          '[private video]',
+          'private video',
+          '[video riêng tư]',
+        }.contains(name)) {
+      return 'Video riêng tư';
+    }
+    if (id.isEmpty ||
+        url.isEmpty ||
+        const {
+          'unavailable',
+          'needs_auth',
+          'subscriber_only',
+          'premium_only',
+        }.contains(availability) ||
+        const {
+          '[unavailable video]',
+          'unavailable video',
+          '[video không có sẵn]',
+        }.contains(name)) {
+      return 'Video không khả dụng';
+    }
+    return null;
   }
 
   String get formattedDuration =>

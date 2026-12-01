@@ -251,7 +251,7 @@ def _make_postprocessor_hook(task_id: str, cancel_event):
     return hook
 
 
-def download(task_id: str, url: str, format_id: str, output_path: str = "") -> str:
+def download(task_id: str, url: str, format_id: str, output_path: str = "", playlist_profile: str = "") -> str:
     print(f"[YTDLP_BRIDGE] download() called")
     print(f"[YTDLP_BRIDGE]   url       = {url}")
     print(f"[YTDLP_BRIDGE]   format_id = {format_id}")
@@ -275,7 +275,10 @@ def download(task_id: str, url: str, format_id: str, output_path: str = "") -> s
         actual_format = "bestvideo+bestaudio/best"
         print(f"[YTDLP_BRIDGE]   extract_audio mode → actual_format = {actual_format}")
 
-    outtmpl = os.path.join(output_path, "%(title)s.%(ext)s")
+    outtmpl = (
+        f"%(title).150B [%(id)s-{playlist_profile}].%(ext)s"
+        if playlist_profile else os.path.join(output_path, "%(title)s.%(ext)s")
+    )
     print(f"[YTDLP_BRIDGE]   outtmpl = {outtmpl}")
 
     skipped_videos = []
@@ -288,22 +291,30 @@ def download(task_id: str, url: str, format_id: str, output_path: str = "") -> s
         "merge_output_format": "mp4",
         "progress_hooks":      [_make_progress_hook(task_id, cancel_event)],
         "postprocessor_hooks": [_make_postprocessor_hook(task_id, cancel_event)],
-        "ignoreerrors":        True,
+        "ignoreerrors":        not playlist_profile,
         "noplaylist":          True,  # A watch URL must not download its whole list.
         # verbose log
         "verbose":             True,
     }
+    if playlist_profile:
+        ydl_opts["paths"] = {"home": output_path}
 
     try:
         if cancel_event.is_set():
             raise DownloadCancelled("Download cancelled by user")
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            original_report_error = ydl.report_error
-            def patched_report_error(message, *args, **kwargs):
-                print(f"[YTDLP_BRIDGE]   report_error: {message}")
-                skipped_videos.append({"error": str(message)})
-            ydl.report_error = patched_report_error
+            if playlist_profile and "+" in actual_format and "/" in actual_format:
+                from yt_dlp.postprocessor.ffmpeg import FFmpegMergerPP
+                if not FFmpegMergerPP(ydl).available:
+                    # Keep the preset's single-file alternative when merging is unavailable.
+                    fallback_format = actual_format.rsplit("/", 1)[1]
+                    ydl.format_selector = ydl.build_format_selector(fallback_format)
+            if not playlist_profile:
+                def patched_report_error(message, *args, **kwargs):
+                    print(f"[YTDLP_BRIDGE]   report_error: {message}")
+                    skipped_videos.append({"error": str(message)})
+                ydl.report_error = patched_report_error
 
             print(f"[YTDLP_BRIDGE] Starting extract_info (download=True)...")
             info = ydl.extract_info(url, download=True)
@@ -328,6 +339,14 @@ def download(task_id: str, url: str, format_id: str, output_path: str = "") -> s
                     "skipped_list": skipped_videos,
                     "path":         output_path,
                 })
+
+            if playlist_profile:
+                # The processed filepath reflects merging and the final move.
+                for requested in info.get("requested_downloads") or []:
+                    filename = requested.get("filepath")
+                    if filename and os.path.isfile(filename) and os.path.getsize(filename) > 0:
+                        return json.dumps({"success": True, "path": filename})
+                return json.dumps({"success": False, "error": "Không tìm thấy file tải hoàn chỉnh"})
 
             # Single video
             raw_filename = ydl.prepare_filename(info)
@@ -408,15 +427,24 @@ def get_playlist_entries(url: str) -> str:
 
             entries = []
             for e in (info.get("entries") or []):
-                if e is None or not e.get("id"):
+                if not e or not any(e.get(key) for key in ("id", "title", "availability", "url", "webpage_url")):
                     continue
+                video_id = e.get("id") or ""
+                video_url = e.get("url") or e.get("webpage_url")
+                if not video_url and video_id:
+                    video_url = f"https://www.youtube.com/watch?v={video_id}"
                 entries.append({
-                    "id":        e.get("id", ""),
-                    "title":     e.get("title") or e.get("id", ""),
+                    "id":        video_id,
+                    "title":     e.get("title") or video_id or "Video không khả dụng",
                     "thumbnail": e.get("thumbnail") or (e.get("thumbnails", [{}])[-1].get("url") if e.get("thumbnails") else None),
                     "duration":  e.get("duration"),
-                    "url":       e.get("url") or e.get("webpage_url") or f"https://www.youtube.com/watch?v={e.get('id', '')}",
+                    "url":       video_url or "",
                     "uploader":  e.get("uploader") or e.get("channel", ""),
+                    "availability": (
+                        "unavailable"
+                        if e.get("is_playable") is False and e.get("availability") in (None, "public", "unlisted")
+                        else e.get("availability")
+                    ),
                 })
 
             return json.dumps(_safe_json({

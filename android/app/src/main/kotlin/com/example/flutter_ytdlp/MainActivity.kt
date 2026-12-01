@@ -118,6 +118,25 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(DownloadForegroundService.readTasks(applicationContext))
                     }
 
+                    "existingPlaylistDownloads" -> {
+                        val outputDir = call.argument<String>("outputDir").orEmpty()
+                        val formatId = call.argument<String>("formatId").orEmpty()
+                        val ext = call.argument<String>("ext").orEmpty()
+                        val ids = call.argument<List<String>>("videoIds").orEmpty()
+                        activityScope.launch {
+                            try {
+                                val existing = PlaylistDownloadIndex.existingVideoIds(
+                                    applicationContext, outputDir, formatId, ext, ids,
+                                )
+                                withContext(Dispatchers.Main) { result.success(existing) }
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    result.error("PLAYLIST_FILE_CHECK_ERROR", e.message, null)
+                                }
+                            }
+                        }
+                    }
+
                     "removeFinishedDownload" -> {
                         val taskId = call.argument<String>("taskId") ?: ""
                         DownloadForegroundService.removeFinished(applicationContext, taskId)
