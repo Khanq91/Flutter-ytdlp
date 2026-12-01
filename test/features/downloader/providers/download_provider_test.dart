@@ -238,111 +238,61 @@ void main() {
       expect(gateway.startedTaskIds, [task.id]);
     });
 
-    test(
-      'skips only matching files in the chosen playlist destination',
-      () async {
-        final gateway = _RecordingDownloadGateway();
-        final index = _FakePlaylistIndex({
-          '/downloads': {'old'},
-        });
-        final container = await _readyContainer(
-          gateway,
-          playlistIndex: index,
-          permissions: _FakePermissions(granted: true),
-        );
-        addTearDown(gateway.dispose);
-        final notifier = container.read(downloadProvider.notifier);
-        final entries = [_entry('old'), _entry('new'), _entry('new')];
-        (int, int)? counts;
+    test('passes the check flag and pins each playlist destination', () async {
+      final gateway = _RecordingDownloadGateway();
+      final permissions = _FakePermissions(granted: true);
+      final container = await _readyContainer(gateway, permissions: permissions);
+      addTearDown(gateway.dispose);
+      final notifier = container.read(downloadProvider.notifier);
 
-        await notifier.startFromFormat(
-          info: _playlist,
-          format: _format,
-          selectedEntries: entries,
-          skipExistingPlaylistFiles: true,
-          onPlaylistFiltered: (skipped, queued) => counts = (skipped, queued),
-        );
-        expect(counts, (2, 1));
-        expect(
-          container.read(downloadProvider).tasks.single.playlistVideoId,
-          'new',
-        );
+      await notifier.startFromFormat(
+        info: _playlist,
+        format: _format,
+        selectedEntries: [_entry('first'), _entry('second')],
+        skipExistingPlaylistFiles: true,
+      );
+      await notifier.startFromFormat(
+        info: _playlist,
+        format: _format,
+        selectedEntries: [_entry('first')],
+        outputPath: '/another',
+      );
 
-        await notifier.startFromFormat(
-          info: _playlist,
-          format: _format,
-          selectedEntries: entries,
-          outputPath: '/another',
-          skipExistingPlaylistFiles: true,
-        );
-        expect(index.checkedDirectories, ['/downloads', '/another']);
-        final tasks = container.read(downloadProvider).tasks;
-        expect(tasks.map((task) => task.playlistVideoId), [
-          'new',
-          'old',
-          'new',
-        ]);
-        expect(tasks.map((task) => task.outputDirectory), [
-          '/downloads',
-          '/another',
-          '/another',
-        ]);
-        await gateway.complete(tasks.first.id);
-        expect(gateway.outputDirs, ['/downloads', '/another']);
-      },
-    );
+      final state = container.read(downloadProvider);
+      expect(state.tasks.every((task) => task.playlistEntry), isTrue);
+      expect(state.tasks.map((task) => task.skipExistingFile), [true, true, false]);
+      expect(state.tasks.map((task) => task.outputDirectory), [
+        '/downloads',
+        '/downloads',
+        '/another',
+      ]);
+      await gateway.complete(state.tasks.first.id, status: DownloadStatus.skipped);
+      expect(container.read(downloadProvider).skippedCount, 1);
+      expect(container.read(downloadProvider).successCount, 0);
+      expect(gateway.outputDirs, ['/downloads', '/downloads']);
+    });
 
-    test(
-      'all existing files stop the playlist, and a missing file can be queued',
-      () async {
-        final gateway = _RecordingDownloadGateway();
-        final index = _FakePlaylistIndex({
-          '/downloads': {'old'},
-        });
-        final permissions = _FakePermissions(granted: true);
-        final container = await _readyContainer(
-          gateway,
-          playlistIndex: index,
-          permissions: permissions,
-        );
-        addTearDown(gateway.dispose);
-        final notifier = container.read(downloadProvider.notifier);
-
-        Future<DownloadStartOutcome> start({bool skip = true}) =>
-            notifier.startFromFormat(
-              info: _playlist,
-              format: _format,
-              selectedEntries: [_entry('old')],
-              skipExistingPlaylistFiles: skip,
-            );
-
-        expect(
-          await notifier.startFromFormat(
-            info: _playlist,
-            format: _format,
-            selectedEntries: [
-              const PlaylistEntry(
-                id: 'private',
-                title: 'Track',
-                url: 'https://example.com/private',
-                availability: 'private',
-              ),
-            ],
+    test('a selection with no playable videos never queues the whole playlist', () async {
+      final gateway = _RecordingDownloadGateway();
+      final permissions = _FakePermissions(granted: true);
+      final container = await _readyContainer(gateway, permissions: permissions);
+      addTearDown(gateway.dispose);
+      final outcome = await container.read(downloadProvider.notifier).startFromFormat(
+        info: _playlist,
+        format: _format,
+        selectedEntries: [
+          const PlaylistEntry(
+            id: 'private',
+            title: 'Track',
+            url: 'https://example.com/private',
+            availability: 'private',
           ),
-          DownloadStartOutcome.noPlayablePlaylistVideos,
-        );
-        expect(await start(), DownloadStartOutcome.noNewPlaylistVideos);
-        expect(permissions.requests, 0);
-        expect(gateway.startedTaskIds, isEmpty);
-        index.files['/downloads']!.clear();
-        expect(await start(), DownloadStartOutcome.started);
-        expect(await start(), DownloadStartOutcome.noNewPlaylistVideos);
-        index.files['/downloads']!.add('old');
-        expect(await start(skip: false), DownloadStartOutcome.started);
-        expect(index.checkedDirectories, hasLength(3));
-        expect(container.read(downloadProvider).tasks, hasLength(2));
-      },
-    );
+        ],
+      );
+      expect(outcome, DownloadStartOutcome.noPlayablePlaylistVideos);
+      expect(permissions.requests, 0);
+      expect(gateway.startedTaskIds, isEmpty);
+    });
 
     test('refused notification permission still enqueues', () async {
       final gateway = _RecordingDownloadGateway();
@@ -510,7 +460,6 @@ void main() {
 Future<ProviderContainer> _readyContainer(
   DownloadGateway gateway, {
   DownloadPermissionGateway? permissions,
-  PlaylistDownloadIndex? playlistIndex,
   int dispatchLimit = 1,
 }) async {
   final container = ProviderContainer(
@@ -520,8 +469,6 @@ Future<ProviderContainer> _readyContainer(
       downloadDispatchLimitProvider.overrideWithValue(dispatchLimit),
       if (permissions != null)
         downloadPermissionGatewayProvider.overrideWithValue(permissions),
-      if (playlistIndex != null)
-        playlistDownloadIndexProvider.overrideWithValue(playlistIndex),
     ],
   );
   addTearDown(container.dispose);
@@ -542,24 +489,6 @@ final _playlist = VideoInfo(
 
 PlaylistEntry _entry(String id) =>
     PlaylistEntry(id: id, title: 'Entry $id', url: 'https://example.com/$id');
-
-class _FakePlaylistIndex implements PlaylistDownloadIndex {
-  _FakePlaylistIndex(this.files);
-
-  final Map<String, Set<String>> files;
-  final checkedDirectories = <String>[];
-
-  @override
-  Future<Set<String>> existingPlaylistDownloads({
-    required String outputDirectory,
-    required String formatId,
-    required String extension,
-    required List<String> videoIds,
-  }) async {
-    checkedDirectories.add(outputDirectory);
-    return videoIds.toSet().intersection(files[outputDirectory] ?? {});
-  }
-}
 
 class _FakePermissions implements DownloadPermissionGateway {
   _FakePermissions({required this.granted});
@@ -691,10 +620,13 @@ class _RecordingDownloadGateway implements DownloadGateway {
     _cancelCompleters.remove(taskId)!.complete(false);
   }
 
-  Future<void> complete(String taskId) async {
+  Future<void> complete(
+    String taskId, {
+    DownloadStatus status = DownloadStatus.done,
+  }) async {
     final task = _tasks[taskId]!;
     final controller = _controllersByTask[taskId]!;
-    controller.add(task.copyWith(status: DownloadStatus.done, progress: 1));
+    controller.add(task.copyWith(status: status, progress: 1));
     await controller.close();
   }
 

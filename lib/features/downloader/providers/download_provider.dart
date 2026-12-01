@@ -17,10 +17,6 @@ final downloadGatewayProvider = Provider<DownloadGateway>(
   (ref) => YtdlpService.instance,
 );
 
-final playlistDownloadIndexProvider = Provider<PlaylistDownloadIndex>(
-  (ref) => YtdlpService.instance,
-);
-
 final downloadStorageGatewayProvider = Provider<DownloadStorageGateway>(
   (ref) => DownloaderStorageService.instance,
 );
@@ -98,10 +94,9 @@ enum DownloadStartOutcome {
   /// Notification permission was refused: progress will not show in the
   /// system notification, the foreground download still runs.
   startedWithoutNotification,
-  noNewPlaylistVideos,
   noPlayablePlaylistVideos,
   outputDirectoryUnavailable,
-  playlistCheckFailed,
+  playlistLoadFailed,
 }
 
 // ── State ──────────────────────────────────────────────────
@@ -131,6 +126,9 @@ class DownloadState {
 
   int get successCount =>
       tasks.where((t) => t.status == DownloadStatus.done).length;
+
+  int get skippedCount =>
+      tasks.where((t) => t.status == DownloadStatus.skipped).length;
 
   int get errorCount =>
       tasks.where((t) => t.status == DownloadStatus.error).length;
@@ -194,7 +192,6 @@ class DownloadNotifier extends Notifier<DownloadState> {
     List<PlaylistEntry>? selectedEntries,
     String? outputPath,
     bool skipExistingPlaylistFiles = false,
-    void Function(int skipped, int queued)? onPlaylistFiltered,
   }) async {
     if (outputPath != null) {
       await ref
@@ -215,7 +212,7 @@ class DownloadNotifier extends Notifier<DownloadState> {
           .read(playlistGatewayProvider)
           .getPlaylistEntries(info.url);
       if (result is! PlaylistEntriesSuccess) {
-        return DownloadStartOutcome.playlistCheckFailed;
+        return DownloadStartOutcome.playlistLoadFailed;
       }
       entries = result.entries;
     }
@@ -237,67 +234,20 @@ class DownloadNotifier extends Notifier<DownloadState> {
       }
     }
 
-    var entriesToQueue = playableEntries;
-    if (skipExisting && playableEntries != null && playlistDirectory != null) {
-      final videoIds = playableEntries.map((entry) => entry.id).toSet();
-      final Set<String> existing;
-      try {
-        existing = await ref
-            .read(playlistDownloadIndexProvider)
-            .existingPlaylistDownloads(
-              outputDirectory: playlistDirectory,
-              formatId: format.formatId,
-              extension: format.ext,
-              videoIds: videoIds.toList(),
-            );
-      } catch (_) {
-        return DownloadStartOutcome.playlistCheckFailed;
-      }
-      final seenIds = {...existing};
-      entriesToQueue = [
-        for (final entry in playableEntries)
-          if (seenIds.add(entry.id)) entry,
-      ];
-      if (entriesToQueue.isEmpty) {
-        return DownloadStartOutcome.noNewPlaylistVideos;
-      }
-    }
-
     final notificationGranted = await ref
         .read(downloadPermissionGatewayProvider)
         .requestNotificationPermission();
 
-    if (entriesToQueue != null) {
-      if (skipExisting) {
-        final pendingIds = {
-          for (final task in state.tasks)
-            if (!task.status.isFinished &&
-                task.outputDirectory == playlistDirectory &&
-                task.formatId == format.formatId &&
-                task.ext == format.ext)
-              task.playlistVideoId,
-        };
-        entriesToQueue = entriesToQueue
-            .where((entry) => !pendingIds.contains(entry.id))
-            .toList();
-        if (entriesToQueue.isEmpty) {
-          return DownloadStartOutcome.noNewPlaylistVideos;
-        }
-      }
+    if (playableEntries != null) {
       await enqueueBatch(
         infos: [
-          for (final entry in entriesToQueue)
+          for (final entry in playableEntries)
             entry.toVideoInfo(platform: info.platform),
         ],
         format: format,
         playlistDirectory: playlistDirectory,
+        skipExistingFile: skipExisting,
       );
-      if (skipExisting) {
-        onPlaylistFiltered?.call(
-          playableEntries!.length - entriesToQueue.length,
-          entriesToQueue.length,
-        );
-      }
     } else if (info.type == VideoType.playlist) {
       await enqueuePlaylist(playlistInfo: info, format: format);
     } else {
@@ -323,6 +273,7 @@ class DownloadNotifier extends Notifier<DownloadState> {
     required Iterable<VideoInfo> infos,
     required FormatOption format,
     String? playlistDirectory,
+    bool skipExistingFile = false,
   }) async {
     final tasks = [
       ...state.tasks,
@@ -331,6 +282,7 @@ class DownloadNotifier extends Notifier<DownloadState> {
           info: info,
           format: format,
           playlistDirectory: playlistDirectory,
+          skipExistingFile: skipExistingFile,
         ),
     ];
     state = state.copyWith(tasks: tasks);
@@ -622,6 +574,7 @@ class DownloadNotifier extends Notifier<DownloadState> {
     required VideoInfo info,
     required FormatOption format,
     String? playlistDirectory,
+    bool skipExistingFile = false,
   }) {
     return DownloadTask(
       id: _uuid.v4(),
@@ -631,7 +584,8 @@ class DownloadNotifier extends Notifier<DownloadState> {
       ext: format.ext,
       thumbnail: info.thumbnail,
       outputDirectory: playlistDirectory,
-      playlistVideoId: playlistDirectory == null ? null : info.id,
+      playlistEntry: playlistDirectory != null,
+      skipExistingFile: skipExistingFile,
       status: DownloadStatus.queued,
     );
   }

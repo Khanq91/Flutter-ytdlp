@@ -11,6 +11,8 @@ import 'package:flutter_ytdlp/features/downloader/providers/download_provider.da
 import 'package:flutter_ytdlp/features/downloader/screens/analyze/analyze_screen.dart';
 import 'package:flutter_ytdlp/features/downloader/core/app_router.dart';
 import 'package:flutter_ytdlp/features/downloader/screens/download/download_screen.dart';
+import 'package:flutter_ytdlp/features/downloader/models/download_task.dart';
+import 'package:flutter_ytdlp/features/downloader/screens/summary/summary_screen.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -129,9 +131,49 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('the download summary opens a scrollable list of full errors', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [downloadProvider.overrideWith(_FailedDownloads.new)],
+        child: const MaterialApp(home: SummaryScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Xem tất cả lỗi (20)'));
+    await tester.pumpAndSettle();
+    expect(find.text('Lỗi tải xuống (20)'), findsOneWidget);
+    final lastError = find.text('Lỗi 20\nChi tiết cuối cùng của video 20');
+    await tester.scrollUntilVisible(lastError, 300);
+    expect(lastError, findsOneWidget);
+    final errorText = tester.widget<Text>(lastError);
+    expect(errorText.maxLines, isNull);
+    expect(find.ancestor(of: lastError, matching: find.byType(SelectionArea)), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 }
 
 class _ReadyDirectory extends OutputDirectoryNotifier {
   @override
   Future<String> build() async => '/storage/emulated/0/Download';
+}
+
+class _FailedDownloads extends DownloadNotifier {
+  @override
+  DownloadState build() => DownloadState(
+    tasks: [
+      for (var index = 1; index <= 20; index++)
+        DownloadTask(
+          id: '$index',
+          title: 'Video $index',
+          url: 'https://example.com/$index',
+          formatId: '18',
+          ext: 'mp4',
+          status: DownloadStatus.error,
+          errorMessage: 'Lỗi $index\nChi tiết cuối cùng của video $index',
+        ),
+    ],
+  );
 }

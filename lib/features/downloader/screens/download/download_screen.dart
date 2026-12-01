@@ -286,7 +286,8 @@ class _DownloadTaskCard extends ConsumerWidget {
           ],
 
           // Done path
-          if (task.status == DownloadStatus.done &&
+          if ((task.status == DownloadStatus.done ||
+                  task.status == DownloadStatus.skipped) &&
               task.outputPath != null) ...[
             const SizedBox(height: 8),
             Row(
@@ -411,6 +412,9 @@ class _StatusIcon extends StatelessWidget {
       case DownloadStatus.done:
         icon = Icons.check_circle_rounded;
         color = c.success;
+      case DownloadStatus.skipped:
+        icon = Icons.skip_next_rounded;
+        color = c.textTertiary;
       case DownloadStatus.error:
         icon = Icons.error_rounded;
         color = c.error;
@@ -516,6 +520,7 @@ class _StatusBadge extends StatelessWidget {
       case DownloadStatus.error:
         color = c.error;
       case DownloadStatus.cancelled:
+      case DownloadStatus.skipped:
         color = c.textTertiary;
     }
 

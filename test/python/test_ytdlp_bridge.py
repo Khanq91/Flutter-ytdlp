@@ -24,6 +24,7 @@ class MetadataTests(unittest.TestCase):
     def setUp(self):
         stub.YoutubeDL.reset_mock(return_value=True, side_effect=True)
         self.ydl = stub.YoutubeDL.return_value.__enter__.return_value
+        self.ydl.params = {}
 
     def test_single_video_is_only_extracted_once(self):
         self.ydl.extract_info.side_effect = [
@@ -87,20 +88,80 @@ class MetadataTests(unittest.TestCase):
         )
         self.assertEqual(result["entries"][1]["url"], "")
 
-    def test_tracked_playlist_download_returns_processed_filepath(self):
+    def test_playlist_download_keeps_original_filename_template(self):
         with tempfile.TemporaryDirectory() as folder:
-            output = Path(folder) / "track [video-profile].mp4"
+            output = Path(folder) / "track.mp4"
             output.write_bytes(b"complete")
             self.ydl.extract_info.return_value = {
                 "requested_downloads": [{"filepath": str(output)}],
             }
             with patch("builtins.print"):
-                result = json.loads(bridge.download("task", "video", "18", folder, "profile"))
+                result = json.loads(bridge.download("task", "video", "18", folder, True))
             self.assertEqual(result, {"success": True, "path": str(output)})
             options = stub.YoutubeDL.call_args.args[0]
-            self.assertIn("[%(id)s-profile]", options["outtmpl"])
+            self.assertEqual(options["outtmpl"], "%(title)s.%(ext)s")
             self.assertEqual(options["paths"], {"home": folder})
             self.assertFalse(options["ignoreerrors"])
+
+    def test_playlist_checks_only_the_final_filename_in_the_chosen_directory(self):
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as other:
+            destination = Path(folder) / "Song.mp4"
+            renamed = Path(folder) / "Renamed.mp4"
+            other_file = Path(other) / destination.name
+            renamed.write_bytes(b"renamed")
+            other_file.write_bytes(b"other directory")
+            validator = MagicMock()
+            metadata = {"duration": 123, "vcodec": "avc1", "acodec": "mp4a"}
+
+            def download_file(*args, **kwargs):
+                staging = Path(stub.YoutubeDL.call_args.args[0]["paths"]["home"])
+                temporary_file = staging / destination.name
+                self.ydl.prepare_filename.return_value = str(temporary_file)
+                check = self.ydl.params["match_filter"]
+                self.assertIsNone(check(metadata, incomplete=True))
+                if check(metadata, incomplete=False):
+                    return metadata
+                temporary_file.write_bytes(b"new download")
+                return {"requested_downloads": [{"filepath": str(temporary_file)}]}
+
+            self.ydl.extract_info.side_effect = download_file
+            with patch("builtins.print"):
+                first = json.loads(bridge.download("task", "video", "18", folder, True, validator))
+                validator.matches.assert_not_called()
+                self.assertEqual(first, {"success": True, "path": str(destination)})
+                self.assertEqual(destination.read_bytes(), b"new download")
+
+                validator.matches.return_value = True
+                second = json.loads(bridge.download("task", "video", "18", folder, True, validator))
+                self.assertTrue(second["already_exists"])
+                validator.matches.assert_called_once_with(str(destination), 123.0, True, True)
+
+                destination.write_bytes(b"unreadable or wrong duration")
+                validator.matches.return_value = False
+                third = json.loads(bridge.download("task", "video", "18", folder, True, validator))
+                self.assertNotIn("already_exists", third)
+                self.assertEqual(destination.read_bytes(), b"new download")
+            self.assertEqual(renamed.read_bytes(), b"renamed")
+            self.assertEqual(other_file.read_bytes(), b"other directory")
+
+    def test_failed_replacement_leaves_the_old_file_in_place(self):
+        with tempfile.TemporaryDirectory() as folder, patch("builtins.print"):
+            destination = Path(folder) / "Song.mp4"
+            destination.write_bytes(b"old file")
+            validator = MagicMock()
+            validator.matches.return_value = False
+
+            def failed_download(*args, **kwargs):
+                self.ydl.prepare_filename.return_value = str(destination)
+                self.ydl.params["match_filter"]({"duration": 60}, incomplete=False)
+                self.assertEqual(destination.read_bytes(), b"old file")
+                return None
+
+            self.ydl.extract_info.side_effect = failed_download
+            result = json.loads(bridge.download("task", "video", "18", folder, True, validator))
+            self.assertFalse(result["success"])
+            self.assertEqual(destination.read_bytes(), b"old file")
+            self.assertEqual(list(Path(folder).iterdir()), [destination])
 
     def test_download_watch_url_does_not_expand_its_list(self):
         with tempfile.TemporaryDirectory() as folder:

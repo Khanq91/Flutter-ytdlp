@@ -89,7 +89,8 @@ class DownloadForegroundService : Service() {
                 put("ext", intent.getStringExtra(EXTRA_EXT).orEmpty())
                 put("thumbnail", intent.getStringExtra(EXTRA_THUMBNAIL))
                 put("outputDir", intent.getStringExtra(EXTRA_OUTPUT_DIR).orEmpty())
-                put("playlistVideoId", intent.getStringExtra(EXTRA_PLAYLIST_VIDEO_ID))
+                put("playlistEntry", intent.getBooleanExtra(EXTRA_PLAYLIST_ENTRY, false))
+                put("skipExistingFile", intent.getBooleanExtra(EXTRA_SKIP_EXISTING_FILE, false))
                 put("status", STATUS_QUEUED)
                 put("progress", 0.0)
                 put("speed", "")
@@ -153,27 +154,14 @@ class DownloadForegroundService : Service() {
             if (available <= 0) return
 
             val queuedIds = synchronized(recordsLock) {
-                val activePlaylistFiles = activeJobs.keys.mapNotNull { id ->
-                    records[id]?.let(::playlistFileKey)
-                }.toMutableSet()
                 records.values
-                    .asSequence()
-                    .filter { record ->
-                        record.optString("status") == STATUS_QUEUED &&
-                            (playlistFileKey(record)?.let(activePlaylistFiles::add) ?: true)
-                    }
+                    .filter { it.optString("status") == STATUS_QUEUED }
                     .take(available)
                     .map { it.getString("id") }
-                    .toList()
             }
             queuedIds.forEach(::startDownload)
         }
     }
-
-    private fun playlistFileKey(task: JSONObject): List<String>? =
-        task.optString("playlistVideoId").takeIf { it.isNotEmpty() }?.let {
-            listOf(task.getString("outputDir"), task.getString("formatId"), task.getString("ext"), it)
-        }
 
     private fun startDownload(taskId: String) {
         if (activeJobs.containsKey(taskId)) return
@@ -192,18 +180,15 @@ class DownloadForegroundService : Service() {
         val job = serviceScope.launch(start = CoroutineStart.LAZY) {
             updateRecord(taskId) { put("status", STATUS_DOWNLOADING) }
             try {
-                val playlistProfile = if (task.optString("playlistVideoId").isNotEmpty()) {
-                    PlaylistDownloadIndex.filenameProfile(task.getString("formatId"), task.getString("ext"))
-                } else {
-                    ""
-                }
+                val playlistEntry = task.optBoolean("playlistEntry", task.has("playlistVideoId"))
                 val rawResult = ytdlpModule.callAttr(
                     "download",
                     taskId,
                     task.getString("url"),
                     task.getString("formatId"),
                     task.getString("outputDir"),
-                    playlistProfile,
+                    playlistEntry,
+                    MediaFileValidator.takeIf { playlistEntry && task.optBoolean("skipExistingFile") },
                 ).toString()
                 applyDownloadResult(taskId, task, JSONObject(rawResult))
             } catch (error: Exception) {
@@ -232,6 +217,15 @@ class DownloadForegroundService : Service() {
         }
 
         var outputPath = result.optString("path").takeIf { it.isNotEmpty() }
+        if (result.optBoolean("already_exists")) {
+            updateRecord(taskId) {
+                put("status", STATUS_SKIPPED)
+                put("progress", 1.0)
+                put("outputPath", outputPath ?: JSONObject.NULL)
+                put("completedAt", System.currentTimeMillis())
+            }
+            return
+        }
         if (needsAudioExtraction(task.optString("formatId")) && outputPath != null) {
             val extractedPath = outputPath.replaceAfterLast('.', "m4a")
             try {
@@ -247,18 +241,6 @@ class DownloadForegroundService : Service() {
                     put("completedAt", System.currentTimeMillis())
                 }
                 return
-            }
-        }
-
-        val playlistVideoId = task.optString("playlistVideoId")
-        if (playlistVideoId.isNotEmpty() && outputPath != null) {
-            try {
-                PlaylistDownloadIndex.record(
-                    applicationContext, task.getString("outputDir"), task.getString("formatId"),
-                    task.getString("ext"), playlistVideoId, outputPath,
-                )
-            } catch (error: Exception) {
-                android.util.Log.w("DownloadForeground", "Could not index playlist output", error)
             }
         }
 
@@ -409,6 +391,7 @@ class DownloadForegroundService : Service() {
                     it == STATUS_PREPARING || it == STATUS_DOWNLOADING
                 },
                 done = statuses.count { it == STATUS_DONE },
+                skipped = statuses.count { it == STATUS_SKIPPED },
                 queued = statuses.count {
                     it == STATUS_QUEUED || it == STATUS_WAITING_TO_RETRY
                 },
@@ -424,7 +407,8 @@ class DownloadForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val text = "Đang tải ${counts.active} • Xong ${counts.done} • " +
-            "Chờ ${counts.queued} • Lỗi ${counts.error}"
+            "Chờ ${counts.queued} • Lỗi ${counts.error}" +
+            if (counts.skipped > 0) " • Đã có ${counts.skipped}" else ""
 
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, NOTIFICATION_CHANNEL_ID)
@@ -483,6 +467,7 @@ class DownloadForegroundService : Service() {
     private data class NotificationCounts(
         val active: Int,
         val done: Int,
+        val skipped: Int,
         val queued: Int,
         val error: Int,
     )
@@ -497,7 +482,8 @@ class DownloadForegroundService : Service() {
         private const val EXTRA_EXT = "ext"
         private const val EXTRA_THUMBNAIL = "thumbnail"
         private const val EXTRA_OUTPUT_DIR = "outputDir"
-        private const val EXTRA_PLAYLIST_VIDEO_ID = "playlistVideoId"
+        private const val EXTRA_PLAYLIST_ENTRY = "playlistEntry"
+        private const val EXTRA_SKIP_EXISTING_FILE = "skipExistingFile"
         private const val PREFERENCES_NAME = "download_foreground_service"
         private const val PREFERENCES_KEY = "tasks"
         private const val NOTIFICATION_CHANNEL_ID = "flutter_ytdlp_download_progress"
@@ -512,6 +498,7 @@ class DownloadForegroundService : Service() {
         private const val STATUS_DOWNLOADING = "downloading"
         private const val STATUS_WAITING_TO_RETRY = "waitingToRetry"
         private const val STATUS_DONE = "done"
+        private const val STATUS_SKIPPED = "skipped"
         private const val STATUS_ERROR = "error"
         private const val STATUS_CANCELLED = "cancelled"
 
@@ -541,7 +528,8 @@ class DownloadForegroundService : Service() {
                 putExtra(EXTRA_EXT, arguments[EXTRA_EXT] as? String)
                 putExtra(EXTRA_THUMBNAIL, arguments[EXTRA_THUMBNAIL] as? String)
                 putExtra(EXTRA_OUTPUT_DIR, arguments[EXTRA_OUTPUT_DIR] as? String)
-                putExtra(EXTRA_PLAYLIST_VIDEO_ID, arguments[EXTRA_PLAYLIST_VIDEO_ID] as? String)
+                putExtra(EXTRA_PLAYLIST_ENTRY, arguments[EXTRA_PLAYLIST_ENTRY] == true)
+                putExtra(EXTRA_SKIP_EXISTING_FILE, arguments[EXTRA_SKIP_EXISTING_FILE] == true)
             }
             start(context, intent)
         }

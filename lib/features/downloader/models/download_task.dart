@@ -15,6 +15,9 @@ enum DownloadStatus {
   /// Hoàn thành
   done,
 
+  /// File tương ứng đã có trong thư mục đích.
+  skipped,
+
   /// Lỗi
   error,
 
@@ -22,7 +25,8 @@ enum DownloadStatus {
   cancelled;
 
   bool get isActive => this == downloading || this == preparing;
-  bool get isFinished => this == done || this == error || this == cancelled;
+  bool get isFinished =>
+      this == done || this == skipped || this == error || this == cancelled;
 
   String get displayText {
     switch (this) {
@@ -36,6 +40,8 @@ enum DownloadStatus {
         return 'Đang tải';
       case DownloadStatus.done:
         return 'Hoàn thành';
+      case DownloadStatus.skipped:
+        return 'Đã có file';
       case DownloadStatus.error:
         return 'Lỗi';
       case DownloadStatus.cancelled:
@@ -53,7 +59,8 @@ class DownloadTask {
   final String ext;
   final String? thumbnail;
   final String? outputDirectory;
-  final String? playlistVideoId;
+  final bool playlistEntry;
+  final bool skipExistingFile;
 
   /// Tiến trình 0.0 → 1.0
   final double progress;
@@ -86,7 +93,8 @@ class DownloadTask {
     required this.ext,
     this.thumbnail,
     this.outputDirectory,
-    this.playlistVideoId,
+    this.playlistEntry = false,
+    this.skipExistingFile = false,
     this.progress = 0.0,
     this.status = DownloadStatus.queued,
     this.speed = '',
@@ -117,7 +125,8 @@ class DownloadTask {
       ext: ext,
       thumbnail: thumbnail,
       outputDirectory: outputDirectory,
-      playlistVideoId: playlistVideoId,
+      playlistEntry: playlistEntry,
+      skipExistingFile: skipExistingFile,
       progress: progress ?? this.progress,
       status: status ?? this.status,
       speed: speed ?? this.speed,

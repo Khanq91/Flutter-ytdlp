@@ -4,7 +4,9 @@ import yt_dlp
 import json
 import glob
 import os
+import tempfile
 import threading
+from contextlib import ExitStack
 from yt_dlp.utils import DownloadCancelled
 
 
@@ -251,7 +253,11 @@ def _make_postprocessor_hook(task_id: str, cancel_event):
     return hook
 
 
-def download(task_id: str, url: str, format_id: str, output_path: str = "", playlist_profile: str = "") -> str:
+_playlist_file_locks = [threading.Lock() for _ in range(64)]
+
+
+def download(task_id: str, url: str, format_id: str, output_path: str = "",
+             playlist_entry: bool = False, existing_file_validator=None) -> str:
     print(f"[YTDLP_BRIDGE] download() called")
     print(f"[YTDLP_BRIDGE]   url       = {url}")
     print(f"[YTDLP_BRIDGE]   format_id = {format_id}")
@@ -275,10 +281,7 @@ def download(task_id: str, url: str, format_id: str, output_path: str = "", play
         actual_format = "bestvideo+bestaudio/best"
         print(f"[YTDLP_BRIDGE]   extract_audio mode → actual_format = {actual_format}")
 
-    outtmpl = (
-        f"%(title).150B [%(id)s-{playlist_profile}].%(ext)s"
-        if playlist_profile else os.path.join(output_path, "%(title)s.%(ext)s")
-    )
+    outtmpl = "%(title)s.%(ext)s"
     print(f"[YTDLP_BRIDGE]   outtmpl = {outtmpl}")
 
     skipped_videos = []
@@ -291,36 +294,77 @@ def download(task_id: str, url: str, format_id: str, output_path: str = "", play
         "merge_output_format": "mp4",
         "progress_hooks":      [_make_progress_hook(task_id, cancel_event)],
         "postprocessor_hooks": [_make_postprocessor_hook(task_id, cancel_event)],
-        "ignoreerrors":        not playlist_profile,
+        "ignoreerrors":        not playlist_entry,
         "noplaylist":          True,  # A watch URL must not download its whole list.
+        "paths":               {"home": output_path},
         # verbose log
         "verbose":             True,
     }
-    if playlist_profile:
-        ydl_opts["paths"] = {"home": output_path}
-
     try:
         if cancel_event.is_set():
             raise DownloadCancelled("Download cancelled by user")
 
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            if playlist_profile and "+" in actual_format and "/" in actual_format:
+        with ExitStack() as resources:
+            staging_dir = None
+            if existing_file_validator is not None and not is_extract_audio:
+                staging_dir = resources.enter_context(
+                    tempfile.TemporaryDirectory(prefix=".ytdlp-", dir=output_path)
+                )
+                ydl_opts["paths"] = {"home": staging_dir}
+
+            ydl = resources.enter_context(yt_dlp.YoutubeDL(ydl_opts))
+            if playlist_entry and "+" in actual_format and "/" in actual_format:
                 from yt_dlp.postprocessor.ffmpeg import FFmpegMergerPP
                 if not FFmpegMergerPP(ydl).available:
                     # Keep the preset's single-file alternative when merging is unavailable.
                     fallback_format = actual_format.rsplit("/", 1)[1]
                     ydl.format_selector = ydl.build_format_selector(fallback_format)
-            if not playlist_profile:
+            if not playlist_entry:
                 def patched_report_error(message, *args, **kwargs):
                     print(f"[YTDLP_BRIDGE]   report_error: {message}")
                     skipped_videos.append({"error": str(message)})
                 ydl.report_error = patched_report_error
+
+            skipped_path = None
+            locked_target = None
+
+            def check_playlist_file(info, *, incomplete):
+                nonlocal locked_target, skipped_path
+                if incomplete or locked_target is not None:
+                    return None
+                filename = ydl.prepare_filename(info)
+                if not filename:
+                    return None
+                locked_target = os.path.join(os.path.realpath(output_path), os.path.basename(filename))
+                if is_extract_audio:
+                    locked_target = os.path.splitext(locked_target)[0] + ".m4a"
+                resources.enter_context(_playlist_file_locks[hash(locked_target) % len(_playlist_file_locks)])
+                if cancel_event.is_set():
+                    raise DownloadCancelled("Download cancelled by user")
+
+                duration = info.get("duration")
+                if (staging_dir and duration and duration > 0
+                        and os.path.isfile(locked_target) and not os.path.islink(locked_target)
+                        and existing_file_validator.matches(
+                            locked_target, float(duration),
+                            info.get("vcodec") not in (None, "none"),
+                            info.get("acodec") not in (None, "none"),
+                        )):
+                    skipped_path = locked_target
+                    return "File đã có và đọc được"
+                return None
+
+            if playlist_entry:
+                ydl.params["match_filter"] = check_playlist_file
 
             print(f"[YTDLP_BRIDGE] Starting extract_info (download=True)...")
             info = ydl.extract_info(url, download=True)
 
             if cancel_event.is_set():
                 raise DownloadCancelled("Download cancelled by user")
+
+            if skipped_path:
+                return json.dumps({"success": True, "already_exists": True, "path": skipped_path})
 
             if info is None:
                 print(f"[YTDLP_BRIDGE] extract_info returned None!")
@@ -340,11 +384,15 @@ def download(task_id: str, url: str, format_id: str, output_path: str = "", play
                     "path":         output_path,
                 })
 
-            if playlist_profile:
+            if playlist_entry:
                 # The processed filepath reflects merging and the final move.
                 for requested in info.get("requested_downloads") or []:
                     filename = requested.get("filepath")
                     if filename and os.path.isfile(filename) and os.path.getsize(filename) > 0:
+                        if staging_dir:
+                            target = os.path.join(output_path, os.path.basename(filename))
+                            os.replace(filename, target)
+                            filename = target
                         return json.dumps({"success": True, "path": filename})
                 return json.dumps({"success": False, "error": "Không tìm thấy file tải hoàn chỉnh"})
 

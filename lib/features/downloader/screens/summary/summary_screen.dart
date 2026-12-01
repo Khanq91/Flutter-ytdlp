@@ -60,40 +60,40 @@ class SummaryScreen extends ConsumerWidget {
                         _SummaryHeader(
                           successCount: dlState.successCount,
                           errorCount: dlState.errorCount,
+                          skippedCount: dlState.skippedCount,
                         ),
                         const SizedBox(height: 32),
 
                         // ── Stats ────────────────────────────────────
                         _StatsGrid(state: dlState),
                         const SizedBox(height: 24),
-
-                        // ── Failed list ──────────────────────────────
-                        if (dlState.errorCount > 0) ...[
-                          _FailedList(
-                            tasks:
-                                dlState.tasks
-                                    .where(
-                                      (t) => t.status == DownloadStatus.error,
-                                    )
-                                    .toList(),
-                            onRetryAll: () {
-                              for (final t in dlState.tasks.where(
-                                (t) => t.status == DownloadStatus.error,
-                              )) {
-                                ref.read(downloadProvider.notifier).retry(t.id);
-                              }
-                              Navigator.pushReplacementNamed(
-                                context,
-                                AppRoutes.download,
-                              );
-                            },
-                          ),
-                          const SizedBox(height: 20),
-                        ],
                       ],
                     ),
                   ),
                 ),
+
+                if (dlState.errorCount > 0) ...[
+                  _FailedList(
+                    tasks:
+                        dlState.tasks
+                            .where(
+                              (t) => t.status == DownloadStatus.error,
+                            )
+                            .toList(),
+                    onRetryAll: () {
+                      for (final t in dlState.tasks.where(
+                        (t) => t.status == DownloadStatus.error,
+                      )) {
+                        ref.read(downloadProvider.notifier).retry(t.id);
+                      }
+                      Navigator.pushReplacementNamed(
+                        context,
+                        AppRoutes.download,
+                      );
+                    },
+                  ),
+                  const SizedBox(height: 20),
+                ],
 
                 // ── Actions ──────────────────────────────────
                 PrimaryButton(
@@ -176,13 +176,24 @@ class SummaryScreen extends ConsumerWidget {
 class _SummaryHeader extends StatelessWidget {
   final int successCount;
   final int errorCount;
+  final int skippedCount;
 
-  const _SummaryHeader({required this.successCount, required this.errorCount});
+  const _SummaryHeader({
+    required this.successCount,
+    required this.errorCount,
+    required this.skippedCount,
+  });
 
   @override
   Widget build(BuildContext context) {
     final c = context.appColors;
-    final allSuccess = errorCount == 0;
+    final allSuccess = errorCount == 0 && skippedCount == 0;
+    final allSkipped = successCount == 0 && errorCount == 0 && skippedCount > 0;
+    final counts = [
+      '$successCount thành công',
+      if (skippedCount > 0) '$skippedCount file đã có',
+      if (errorCount > 0) '$errorCount thất bại',
+    ];
 
     return Column(
       children: [
@@ -205,7 +216,12 @@ class _SummaryHeader extends StatelessWidget {
         const SizedBox(height: 16),
 
         Text(
-          allSuccess ? 'Tải thành công!' : 'Hoàn thành',
+          allSkipped
+              ? 'Không có video mới để tải'
+              : allSuccess
+              ? 'Tải thành công!'
+              : 'Hoàn thành',
+          textAlign: TextAlign.center,
           style: TextStyle(
             color: c.textPrimary,
             fontSize: 26,
@@ -217,7 +233,10 @@ class _SummaryHeader extends StatelessWidget {
         Text(
           allSuccess
               ? 'Tất cả $successCount video đã được tải xuống'
-              : '$successCount thành công · $errorCount thất bại',
+              : allSkipped
+              ? '$skippedCount file đã có'
+              : counts.join(' · '),
+          textAlign: TextAlign.center,
           style: TextStyle(color: c.textSecondary, fontSize: 14),
         ),
       ],
@@ -321,100 +340,84 @@ class _FailedList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = context.appColors;
     return GlassContainer(
-      padding: const EdgeInsets.all(16),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+      padding: const EdgeInsets.all(12),
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        spacing: 8,
+        runSpacing: 4,
         children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Text(
-                'Video thất bại',
-                style: TextStyle(
-                  color: c.textPrimary,
-                  fontSize: 14,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-              TextButton.icon(
-                onPressed: onRetryAll,
-                style: TextButton.styleFrom(
-                  foregroundColor: c.primary,
-                  backgroundColor: c.primary.withValues(alpha: 0.12),
-                  minimumSize: const Size(44, 44),
-                  padding: const EdgeInsets.symmetric(horizontal: 10),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                  textStyle: const TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
-                  ),
-                ),
-                icon: const Icon(Icons.refresh_rounded, size: 13),
-                label: const Text('Thử lại tất cả'),
-              ),
-            ],
-          ),
-          const SizedBox(height: 12),
-          Divider(height: 1, color: c.divider),
-          ...tasks.take(5).map((t) {
-            return Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Icon(
-                        Icons.error_outline_rounded,
-                        size: 14,
-                        color: c.error,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          t.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: c.textSecondary,
-                            fontSize: 13,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                  if (t.errorMessage != null)
-                    Padding(
-                      padding: const EdgeInsets.only(left: 22, top: 2),
-                      child: Text(
-                        t.errorMessage!,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: c.error,
-                          fontSize: 11,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            );
-          }),
-          if (tasks.length > 5) ...[
-            const SizedBox(height: 4),
-            Text(
-              '...và ${tasks.length - 5} video khác',
-              style: TextStyle(
-                color: c.textTertiary,
-                fontSize: 12,
+          TextButton.icon(
+            onPressed: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                fullscreenDialog: true,
+                builder: (_) => _DownloadErrorsScreen(tasks: tasks),
               ),
             ),
-          ],
+            icon: const Icon(Icons.list_alt_rounded, size: 18),
+            label: Text('Xem tất cả lỗi (${tasks.length})'),
+          ),
+          TextButton.icon(
+            onPressed: onRetryAll,
+            icon: const Icon(Icons.refresh_rounded, size: 18),
+            label: const Text('Thử lại tất cả'),
+          ),
         ],
+      ),
+    );
+  }
+}
+
+class _DownloadErrorsScreen extends StatelessWidget {
+  final List<DownloadTask> tasks;
+
+  const _DownloadErrorsScreen({required this.tasks});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = context.appColors;
+    return GradientBackground(
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        appBar: AppBar(title: Text('Lỗi tải xuống (${tasks.length})')),
+        body: SafeArea(
+          top: false,
+          child: Scrollbar(
+            child: ListView.separated(
+              padding: const EdgeInsets.all(16),
+              itemCount: tasks.length,
+              separatorBuilder: (_, _) => const SizedBox(height: 12),
+              itemBuilder: (context, index) {
+                final task = tasks[index];
+                final reason = task.errorMessage;
+                return GlassContainer(
+                  padding: const EdgeInsets.all(14),
+                  child: SelectionArea(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Text(
+                          task.title,
+                          style: TextStyle(
+                            color: colors.textPrimary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Text(
+                          reason == null || reason.trim().isEmpty
+                              ? 'Không có chi tiết lỗi'
+                              : reason,
+                          style: TextStyle(color: colors.textSecondary),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
       ),
     );
   }

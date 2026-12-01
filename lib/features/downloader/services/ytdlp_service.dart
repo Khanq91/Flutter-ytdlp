@@ -76,15 +76,6 @@ abstract interface class PersistentDownloadHistoryGateway {
   Future<void> clearFinishedDownloads();
 }
 
-abstract interface class PlaylistDownloadIndex {
-  Future<Set<String>> existingPlaylistDownloads({
-    required String outputDirectory,
-    required String formatId,
-    required String extension,
-    required List<String> videoIds,
-  });
-}
-
 abstract interface class AnalyzeGateway {
   Future<AnalyzeResult> analyze(String url);
 }
@@ -99,8 +90,7 @@ class YtdlpService
         PlaylistGateway,
         DownloadGateway,
         RestorableDownloadGateway,
-        PersistentDownloadHistoryGateway,
-        PlaylistDownloadIndex {
+        PersistentDownloadHistoryGateway {
   YtdlpService._();
   static final YtdlpService instance = YtdlpService._();
 
@@ -198,8 +188,8 @@ class YtdlpService
               'ext': task.ext,
               'thumbnail': task.thumbnail,
               'outputDir': dir,
-              if (task.playlistVideoId != null)
-                'playlistVideoId': task.playlistVideoId,
+              'playlistEntry': task.playlistEntry,
+              'skipExistingFile': task.skipExistingFile,
             });
         final accepted =
             acceptedJson == null
@@ -283,23 +273,6 @@ class YtdlpService
   Future<void> clearFinishedDownloads() =>
       _channel.invokeMethod('clearFinishedDownloads');
 
-  @override
-  Future<Set<String>> existingPlaylistDownloads({
-    required String outputDirectory,
-    required String formatId,
-    required String extension,
-    required List<String> videoIds,
-  }) async {
-    final ids = await _channel
-        .invokeListMethod<String>('existingPlaylistDownloads', {
-          'outputDir': outputDirectory,
-          'formatId': formatId,
-          'ext': extension,
-          'videoIds': videoIds,
-        });
-    return ids?.toSet() ?? {};
-  }
-
   Future<DownloadTask> _withLiveProgress(DownloadTask task) async {
     try {
       final raw = await _channel.invokeMethod<String>('getProgress', {
@@ -345,8 +318,12 @@ class YtdlpService
       thumbnail: data['thumbnail'] as String? ?? fallback?.thumbnail,
       outputDirectory:
           data['outputDir'] as String? ?? fallback?.outputDirectory,
-      playlistVideoId:
-          data['playlistVideoId'] as String? ?? fallback?.playlistVideoId,
+      playlistEntry:
+          data['playlistEntry'] as bool? ??
+          fallback?.playlistEntry ??
+          (data['playlistVideoId'] != null),
+      skipExistingFile:
+          data['skipExistingFile'] as bool? ?? fallback?.skipExistingFile ?? false,
       progress:
           (data['progress'] as num?)?.toDouble() ?? fallback?.progress ?? 0,
       status: status,

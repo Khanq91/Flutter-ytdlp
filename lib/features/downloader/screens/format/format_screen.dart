@@ -175,7 +175,6 @@ class _FormatScreenState extends ConsumerState<FormatScreen>
     if (format == null) return;
 
     // Pending folder is saved here, at confirm time, not when it was picked.
-    String? playlistMessage;
     final outcome = await ref
         .read(downloadProvider.notifier)
         .startFromFormat(
@@ -184,28 +183,20 @@ class _FormatScreenState extends ConsumerState<FormatScreen>
           selectedEntries: widget.selectedEntries,
           outputPath: _pendingOutputPath,
           skipExistingPlaylistFiles: widget.skipExistingPlaylistFiles,
-          onPlaylistFiltered: (skipped, queued) {
-            if (skipped > 0) {
-              playlistMessage =
-                  'Bỏ qua $skipped video · Đã xếp hàng $queued video';
-            }
-          },
         );
     if (!mounted) return;
 
     final stopMessage = switch (outcome) {
-      DownloadStartOutcome.noNewPlaylistVideos => 'Không có video mới để tải',
       DownloadStartOutcome.noPlayablePlaylistVideos =>
         'Không có video khả dụng để tải',
       DownloadStartOutcome.outputDirectoryUnavailable =>
         'Không thể lưu vào thư mục đã chọn',
-      DownloadStartOutcome.playlistCheckFailed =>
-        'Không thể kiểm tra video đã tải. Vui lòng thử lại.',
+      DownloadStartOutcome.playlistLoadFailed =>
+        'Không thể tải danh sách video. Vui lòng thử lại.',
       _ => null,
     };
     final messages = [
       if (stopMessage != null) stopMessage,
-      if (playlistMessage != null) playlistMessage!,
       if (outcome == DownloadStartOutcome.startedWithoutNotification)
         'Tải nền vẫn tiếp tục, nhưng tiến trình có thể không hiện trong thông báo.',
     ];
